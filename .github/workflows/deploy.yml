@@ -1,5 +1,4 @@
-
-name: Pipeline CI/CD Completo - ms-usuarios Java 21
+name: Pipeline CI/CD - ms-usuarios (Java 21)
 
 on:
   push:
@@ -9,6 +8,20 @@ jobs:
   ci-build-and-test:
     name: 1. Integracion Continua (Build, Test & Artifact)
     runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: db_usuarios
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Descargar codigo del repositorio
