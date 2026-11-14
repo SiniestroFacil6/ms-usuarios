@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import cl.duoc.ms_usuarios.dto.LoginRequestDTO;
+import cl.duoc.ms_usuarios.dto.LoginRequest;
 import cl.duoc.ms_usuarios.service.JwtService;
 
 import cl.duoc.ms_usuarios.model.Usuario;
@@ -56,7 +56,7 @@ public class UsuarioController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<String> login(@RequestBody LoginRequestDTO request) {
+    public ResponseEntity<String> login(@RequestBody LoginRequest request) {
 
         authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(
