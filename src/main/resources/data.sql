@@ -1,17 +1,17 @@
-INSERT INTO rol (nombre)
+INSERT INTO roles (nombre)
 SELECT 'ASEGURADO'
 WHERE NOT EXISTS (
-    SELECT 1 FROM rol WHERE nombre = 'ASEGURADO'
+    SELECT 1 FROM roles WHERE nombre = 'ASEGURADO'
 );
 
-INSERT INTO rol (nombre)
+INSERT INTO roles (nombre)
 SELECT 'TALLER'
 WHERE NOT EXISTS (
-    SELECT 1 FROM rol WHERE nombre = 'TALLER'
+    SELECT 1 FROM roles WHERE nombre = 'TALLER'
 );
 
-INSERT INTO rol (nombre)
+INSERT INTO roles (nombre)
 SELECT 'ADMIN'
 WHERE NOT EXISTS (
-    SELECT 1 FROM rol WHERE nombre = 'ADMIN'
+    SELECT 1 FROM roles WHERE nombre = 'ADMIN'
 );
