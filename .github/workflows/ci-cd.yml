@@ -93,10 +93,11 @@ jobs:
           retention-days: 7
 
   cd-deploy-aws:
-    name: 2. Despliegue Continuo a AWS (Lambda + Authorizer + API Gateway)
+    name: 2. Despliegue Continuo a AWS (Lambda + RDS + Authorizer + API Gateway)
     needs: ci-build-and-test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+
     outputs:
       endpoint: ${{ steps.endpoint.outputs.endpoint }}
 
@@ -110,17 +111,24 @@ jobs:
           name: ms-usuarios-build
           path: target/
 
-      - name: Verificar secrets USUARIOS_API_KEY y JWT_SECRET
+      - name: Verificar secrets necesarios
         env:
           USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          USUARIOS_DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
         run: |
           if [ ${#USUARIOS_API_KEY} -lt 20 ]; then
-            echo "::error::Falta el secret USUARIOS_API_KEY o tiene menos de 20 caracteres"
+            echo "::error::Falta USUARIOS_API_KEY o tiene menos de 20 caracteres"
             exit 1
           fi
+
           if [ ${#JWT_SECRET} -lt 32 ]; then
-            echo "::error::Falta el secret JWT_SECRET o tiene menos de 32 caracteres"
+            echo "::error::Falta JWT_SECRET o tiene menos de 32 caracteres"
+            exit 1
+          fi
+
+          if [ -z "$USUARIOS_DB_PASSWORD" ]; then
+            echo "::error::Falta el secret USUARIOS_DB_PASSWORD"
             exit 1
           fi
 
@@ -137,10 +145,35 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Provisionar base de datos RDS MySQL
+        id: rds
+        env:
+          DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
+          DB_USERNAME: admin
+        run: bash infra/aws/provisionar-rds.sh "$STAGE"
+
+      - name: Verificar salidas de RDS
+        run: |
+          if [ -z "${{ steps.rds.outputs.db_url }}" ]; then
+            echo "::error::No se obtuvo DB_URL desde el script RDS"
+            exit 1
+          fi
+
+          if [ -z "${{ steps.rds.outputs.db_driver }}" ]; then
+            echo "::error::No se obtuvo DB_DRIVER desde el script RDS"
+            exit 1
+          fi
+
+          echo "Configuracion de base de datos recibida correctamente."
+
       - name: Desplegar a AWS Cloud (Serverless Framework)
         env:
           USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DB_URL: ${{ steps.rds.outputs.db_url }}
+          DB_DRIVER: ${{ steps.rds.outputs.db_driver }}
+          DB_USERNAME: ${{ steps.rds.outputs.db_username }}
+          DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
         run: npx --yes serverless@3.38.0 deploy --stage "$STAGE" --verbose
 
       - name: Obtener URL del API Gateway y ARN del Lambda Authorizer
@@ -148,13 +181,17 @@ jobs:
         run: |
           ENDPOINT=$(aws cloudformation describe-stacks --stack-name "ms-usuarios-$STAGE" \
             --query "Stacks[0].Outputs[?OutputKey=='ServiceEndpoint'].OutputValue" --output text)
+
           AUTORIZADOR=$(aws cloudformation describe-stacks --stack-name "ms-usuarios-$STAGE" \
             --query "Stacks[0].Outputs[?OutputKey=='AutorizadorJwtArn'].OutputValue" --output text)
+
           echo "endpoint=$ENDPOINT" >> "$GITHUB_OUTPUT"
+
           {
             echo "### ms-usuarios desplegado"
             echo "- API Gateway: \`$ENDPOINT\`"
             echo "- Lambda Authorizer: \`$AUTORIZADOR\`"
+            echo "- Base de datos: Amazon RDS MySQL"
             echo "- Login: \`POST $ENDPOINT/api/v1/usuarios/login\` con header \`x-api-key\`"
             echo "- Commit: \`${{ github.sha }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -163,6 +200,7 @@ jobs:
     name: 3. Verificacion en la nube (API key + Lambda Authorizer)
     needs: cd-deploy-aws
     runs-on: ubuntu-latest
+
     env:
       ENDPOINT: ${{ needs.cd-deploy-aws.outputs.endpoint }}
       USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
@@ -177,18 +215,30 @@ jobs:
       - name: El Lambda Authorizer rechaza peticiones sin token (401)
         run: |
           for intento in 1 2 3 4 5 6; do
-            CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $USUARIOS_API_KEY" "$ENDPOINT/api/v1/usuarios")
+            CODIGO=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H "x-api-key: $USUARIOS_API_KEY" \
+              "$ENDPOINT/api/v1/usuarios")
+
             echo "Intento $intento sin Authorization -> HTTP $CODIGO"
-            if [ "$CODIGO" = "401" ]; then exit 0; fi
+
+            if [ "$CODIGO" = "401" ]; then
+              exit 0
+            fi
+
             sleep 10
           done
+
           exit 1
 
       - name: El Lambda Authorizer rechaza un token falsificado (401)
         run: |
           FALSO="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhdGFjYW50ZSIsInJvbGVzIjpbIkFETUlOIl19.firma-invalida"
-          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $USUARIOS_API_KEY" \
-            -H "Authorization: Bearer $FALSO" "$ENDPOINT/api/v1/usuarios")
+
+          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "x-api-key: $USUARIOS_API_KEY" \
+            -H "Authorization: Bearer $FALSO" \
+            "$ENDPOINT/api/v1/usuarios")
+
           echo "Token falsificado -> HTTP $CODIGO"
           test "$CODIGO" = "401"
 
@@ -196,29 +246,61 @@ jobs:
         run: |
           SUFIJO=$(date +%s | tail -c 8)
           CORREO="pipeline${SUFIJO}@siniestrofacil.cl"
-          CUERPO=$(jq -cn --arg rut "1${SUFIJO}-5" --arg correo "$CORREO" '{rutUsuario:$rut, edad:30,
-            nombreUsuario:"Pipeline", apellidoUsuario:"CI", contrasena:"clave-pipeline-2026", correo:$correo,
-            telefono:"912345678", direccion:"Santiago", idRol:1}')
+
+          CUERPO=$(jq -cn --arg rut "1${SUFIJO}-5" --arg correo "$CORREO" '{
+            rutUsuario:$rut,
+            edad:30,
+            nombreUsuario:"Pipeline",
+            apellidoUsuario:"CI",
+            contrasena:"clave-pipeline-2026",
+            correo:$correo,
+            telefono:"912345678",
+            direccion:"Santiago",
+            idRol:1
+          }')
+
           for intento in 1 2 3 4 5 6; do
-            CODIGO=$(curl -s -o registro.json -w '%{http_code}' -X POST -H "x-api-key: $USUARIOS_API_KEY" \
-              -H "Content-Type: application/json" -d "$CUERPO" "$ENDPOINT/api/v1/usuarios")
+            CODIGO=$(curl -s -o registro.json -w '%{http_code}' -X POST \
+              -H "x-api-key: $USUARIOS_API_KEY" \
+              -H "Content-Type: application/json" \
+              -d "$CUERPO" \
+              "$ENDPOINT/api/v1/usuarios")
+
             echo "Intento $intento POST /api/v1/usuarios -> HTTP $CODIGO"
-            if [ "$CODIGO" = "201" ]; then break; fi
+
+            if [ "$CODIGO" = "201" ]; then
+              break
+            fi
+
             sleep 10
           done
-          cat registro.json; echo
+
+          cat registro.json
+          echo
           test "$CODIGO" = "201"
 
-          LOGIN=$(jq -cn --arg correo "$CORREO" '{correo:$correo, contrasena:"clave-pipeline-2026"}')
-          CODIGO=$(curl -s -o login.json -w '%{http_code}' -X POST -H "x-api-key: $USUARIOS_API_KEY" \
-            -H "Content-Type: application/json" -d "$LOGIN" "$ENDPOINT/api/v1/usuarios/login")
+          LOGIN=$(jq -cn --arg correo "$CORREO" '{
+            correo:$correo,
+            contrasena:"clave-pipeline-2026"
+          }')
+
+          CODIGO=$(curl -s -o login.json -w '%{http_code}' -X POST \
+            -H "x-api-key: $USUARIOS_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$LOGIN" \
+            "$ENDPOINT/api/v1/usuarios/login")
+
           echo "POST /api/v1/usuarios/login -> HTTP $CODIGO"
           test "$CODIGO" = "200"
+
           TOKEN=$(jq -r '.token' login.json)
           echo "::add-mask::$TOKEN"
 
-          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $USUARIOS_API_KEY" \
-            -H "Authorization: Bearer $TOKEN" "$ENDPOINT/api/v1/roles")
+          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "x-api-key: $USUARIOS_API_KEY" \
+            -H "Authorization: Bearer $TOKEN" \
+            "$ENDPOINT/api/v1/roles")
+
           echo "GET /api/v1/roles con token -> HTTP $CODIGO"
           test "$CODIGO" = "200"
 
@@ -231,3 +313,4 @@ jobs:
             echo "| Token falsificado | 401 |"
             echo "| Registro + login + token valido | 201 / 200 / 200 |"
           } >> "$GITHUB_STEP_SUMMARY"
+          
