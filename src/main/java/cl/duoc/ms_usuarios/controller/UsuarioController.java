@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import cl.duoc.ms_usuarios.dto.LoginRequest;
+import cl.duoc.ms_usuarios.dto.LoginResponse;
 import cl.duoc.ms_usuarios.dto.UsuarioRequest;
 import cl.duoc.ms_usuarios.dto.UsuarioResponse;
 import cl.duoc.ms_usuarios.model.Usuario;
@@ -75,14 +76,14 @@ public class UsuarioController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<String> login(@RequestBody LoginRequest request) {
+    public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(request.correo(), request.contrasena()));
 
         Usuario usuarioEncontrado = usuarioService.obtenerPorCorreo(request.correo())
                 .orElseThrow(() -> new RuntimeException("Usuario no encontrado"));
 
-        return ResponseEntity.ok(jwtService.generarToken(usuarioEncontrado));
+        return ResponseEntity.ok(new LoginResponse(jwtService.generarToken(usuarioEncontrado), "Bearer"));
     }
 
     @PostMapping

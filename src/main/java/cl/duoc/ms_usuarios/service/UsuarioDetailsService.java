@@ -29,6 +29,7 @@ public class UsuarioDetailsService implements UserDetailsService {
                 .username(usuario.getCorreo())
                 .password(usuario.getContrasena())
                 .authorities(usuario.getRol().getNombre())
+                .disabled(!Boolean.TRUE.equals(usuario.getEstado()))
                 .build();
     }
 }
