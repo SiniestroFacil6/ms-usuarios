@@ -92,10 +92,56 @@ jobs:
             target/*.zip
           retention-days: 7
 
-  cd-deploy-aws:
-    name: 2. Despliegue Continuo a AWS (Lambda + RDS + Authorizer + API Gateway)
+  provision-cloud:
+    name: 2. Aprovisionamiento de infraestructura (Amazon RDS MySQL)
     needs: ci-build-and-test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    outputs:
+      db_url: ${{ steps.rds.outputs.db_url }}
+      db_username: ${{ steps.rds.outputs.db_username }}
+
+    steps:
+      - name: Descargar codigo del repositorio
+        uses: actions/checkout@v4
+
+      - name: Verificar secret USUARIOS_DB_PASSWORD
+        env:
+          USUARIOS_DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
+        run: |
+          if [ -z "$USUARIOS_DB_PASSWORD" ]; then
+            echo "::error::Falta el secret USUARIOS_DB_PASSWORD"
+            exit 1
+          fi
+
+      - name: Configurar credenciales temporales de AWS Academy
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Crear o iniciar base de datos Amazon RDS (MySQL)
+        id: rds
+        env:
+          DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
+          DB_USERNAME: admin
+        run: bash infra/aws/provisionar-rds.sh "$STAGE"
+
+      - name: Verificar salidas de RDS
+        run: |
+          if [ -z "${{ steps.rds.outputs.db_url }}" ]; then
+            echo "::error::No se obtuvo DB_URL desde el script RDS"
+            exit 1
+          fi
+
+          echo "Configuracion de base de datos recibida correctamente."
+
+  cd-deploy-aws:
+    name: 3. Despliegue Continuo a AWS (Lambda + Authorizer + API Gateway)
+    needs: provision-cloud
     runs-on: ubuntu-latest
 
     outputs:
@@ -115,7 +161,6 @@ jobs:
         env:
           USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          USUARIOS_DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
         run: |
           if [ ${#USUARIOS_API_KEY} -lt 20 ]; then
             echo "::error::Falta USUARIOS_API_KEY o tiene menos de 20 caracteres"
@@ -124,11 +169,6 @@ jobs:
 
           if [ ${#JWT_SECRET} -lt 32 ]; then
             echo "::error::Falta JWT_SECRET o tiene menos de 32 caracteres"
-            exit 1
-          fi
-
-          if [ -z "$USUARIOS_DB_PASSWORD" ]; then
-            echo "::error::Falta el secret USUARIOS_DB_PASSWORD"
             exit 1
           fi
 
@@ -145,34 +185,13 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Provisionar base de datos RDS MySQL
-        id: rds
-        env:
-          DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
-          DB_USERNAME: admin
-        run: bash infra/aws/provisionar-rds.sh "$STAGE"
-
-      - name: Verificar salidas de RDS
-        run: |
-          if [ -z "${{ steps.rds.outputs.db_url }}" ]; then
-            echo "::error::No se obtuvo DB_URL desde el script RDS"
-            exit 1
-          fi
-
-          if [ -z "${{ steps.rds.outputs.db_driver }}" ]; then
-            echo "::error::No se obtuvo DB_DRIVER desde el script RDS"
-            exit 1
-          fi
-
-          echo "Configuracion de base de datos recibida correctamente."
-
       - name: Desplegar a AWS Cloud (Serverless Framework)
         env:
           USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          DB_URL: ${{ steps.rds.outputs.db_url }}
-          DB_DRIVER: ${{ steps.rds.outputs.db_driver }}
-          DB_USERNAME: ${{ steps.rds.outputs.db_username }}
+          DB_URL: ${{ needs.provision-cloud.outputs.db_url }}
+          DB_DRIVER: com.mysql.cj.jdbc.Driver
+          DB_USERNAME: ${{ needs.provision-cloud.outputs.db_username }}
           DB_PASSWORD: ${{ secrets.USUARIOS_DB_PASSWORD }}
         run: npx --yes serverless@3.38.0 deploy --stage "$STAGE" --verbose
 
@@ -197,7 +216,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   smoke-test:
-    name: 3. Verificacion en la nube (API key + Lambda Authorizer)
+    name: 4. Verificacion en la nube (API key + Lambda Authorizer)
     needs: cd-deploy-aws
     runs-on: ubuntu-latest
 
@@ -313,4 +332,3 @@ jobs:
             echo "| Token falsificado | 401 |"
             echo "| Registro + login + token valido | 201 / 200 / 200 |"
           } >> "$GITHUB_STEP_SUMMARY"
-          
