@@ -21,7 +21,7 @@ import cl.duoc.ms_usuarios.service.UsuarioMapper;
 import jakarta.validation.Valid;
 
 @RestController
-@RequestMapping("/api/v1/roles")
+@RequestMapping("/api/v2/roles")
 public class RolController {
 
     private final RolService rolService;

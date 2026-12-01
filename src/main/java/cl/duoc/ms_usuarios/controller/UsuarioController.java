@@ -29,7 +29,7 @@ import cl.duoc.ms_usuarios.service.UsuarioService;
 import jakarta.validation.Valid;
 
 @RestController
-@RequestMapping("/api/v1/usuarios")
+@RequestMapping("/api/v2/usuarios")
 public class UsuarioController {
 
     private final UsuarioService usuarioService;
