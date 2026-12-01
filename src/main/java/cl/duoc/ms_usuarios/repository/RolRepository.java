@@ -7,5 +7,6 @@ import cl.duoc.ms_usuarios.model.Rol;
 
 @Repository 
 public interface RolRepository  extends JpaRepository<Rol, Long> {
+    boolean existsByNombre(String nombre);
 
 }
