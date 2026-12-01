@@ -1,6 +1,9 @@
 package cl.duoc.ms_usuarios.service;
 
+import cl.duoc.ms_usuarios.dto.UsuarioRequest;
+import cl.duoc.ms_usuarios.model.Rol;
 import cl.duoc.ms_usuarios.model.Usuario;
+import cl.duoc.ms_usuarios.repository.RolRepository;
 import cl.duoc.ms_usuarios.repository.UsuarioRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -8,7 +11,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Arrays;
 import java.util.List;
@@ -22,6 +27,9 @@ class UsuarioServiceTest {
 
     @Mock
     private UsuarioRepository usuarioRepository;
+
+    @Mock
+    private RolRepository rolRepository;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -107,21 +115,60 @@ class UsuarioServiceTest {
         verify(usuarioRepository).findByCorreo("juan@test.cl");
     }
 
+    private UsuarioRequest solicitudRegistro(Long idRol) {
+        return new UsuarioRequest("11111111-1", 27, "Juan", "Perez", "123456",
+                "juan@test.cl", "912345678", "Santiago", idRol);
+    }
+
     @Test
-    void registrarUsuario_deberiaCifrarContrasenaYGuardar() {
+    void registrarUsuario_deberiaAsignarRolActivarYCifrarContrasena() {
 
-        when(passwordEncoder.encode("123456"))
-                .thenReturn("HASH_BCRYPT");
+        Rol rol = new Rol();
+        rol.setIdRol(1L);
+        rol.setNombre("ASEGURADO");
 
-        when(usuarioRepository.save(usuario))
-                .thenReturn(usuario);
+        when(usuarioRepository.existsByCorreo("juan@test.cl")).thenReturn(false);
+        when(rolRepository.findById(1L)).thenReturn(Optional.of(rol));
+        when(passwordEncoder.encode("123456")).thenReturn("HASH_BCRYPT");
+        when(usuarioRepository.save(any(Usuario.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        Usuario resultado = usuarioService.registrarUsuario(usuario);
+        Usuario resultado = usuarioService.registrarUsuario(solicitudRegistro(1L));
 
         assertEquals("HASH_BCRYPT", resultado.getContrasena());
+        assertEquals("ASEGURADO", resultado.getRol().getNombre());
+        assertTrue(resultado.getEstado());
 
         verify(passwordEncoder).encode("123456");
-        verify(usuarioRepository).save(usuario);
+        verify(usuarioRepository).save(any(Usuario.class));
+    }
+
+    @Test
+    void registrarUsuario_conCorreoExistente_deberiaLanzarConflicto() {
+
+        when(usuarioRepository.existsByCorreo("juan@test.cl")).thenReturn(true);
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> usuarioService.registrarUsuario(solicitudRegistro(1L))
+        );
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatusCode());
+        verify(usuarioRepository, never()).save(any());
+    }
+
+    @Test
+    void registrarUsuario_conRolInexistente_deberiaLanzarExcepcion() {
+
+        when(usuarioRepository.existsByCorreo("juan@test.cl")).thenReturn(false);
+        when(rolRepository.findById(99L)).thenReturn(Optional.empty());
+
+        IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class,
+                () -> usuarioService.registrarUsuario(solicitudRegistro(99L))
+        );
+
+        assertEquals("El rol indicado no existe", exception.getMessage());
+        verify(usuarioRepository, never()).save(any());
     }
 
     @Test
