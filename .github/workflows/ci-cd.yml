@@ -212,7 +212,7 @@ jobs:
             echo "- API Gateway: \`$ENDPOINT\`"
             echo "- Lambda Authorizer: \`$AUTORIZADOR\`"
             echo "- Base de datos: Amazon RDS MySQL"
-            echo "- Login: \`POST $ENDPOINT/api/v1/usuarios/login\` con header \`x-api-key\`"
+            echo "- Login: \`POST $ENDPOINT/api/v2/usuarios/login\` con header \`x-api-key\`"
             echo "- Commit: \`${{ github.sha }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -232,7 +232,7 @@ jobs:
           CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
             -H "Content-Type: application/json" \
             -d '{}' \
-            "$ENDPOINT/api/v1/usuarios/login")
+            "$ENDPOINT/api/v2/usuarios/login")
 
           echo "Sin x-api-key -> HTTP $CODIGO"
           test "$CODIGO" = "403"
@@ -242,7 +242,7 @@ jobs:
           for intento in 1 2 3 4 5 6; do
             CODIGO=$(curl -s -o /dev/null -w '%{http_code}' \
               -H "x-api-key: $USUARIOS_API_KEY" \
-              "$ENDPOINT/api/v1/usuarios")
+              "$ENDPOINT/api/v2/usuarios")
 
             echo "Intento $intento sin Authorization -> HTTP $CODIGO"
 
@@ -262,7 +262,7 @@ jobs:
           CODIGO=$(curl -s -o /dev/null -w '%{http_code}' \
             -H "x-api-key: $USUARIOS_API_KEY" \
             -H "Authorization: Bearer $FALSO" \
-            "$ENDPOINT/api/v1/usuarios")
+            "$ENDPOINT/api/v2/usuarios")
 
           echo "Token falsificado -> HTTP $CODIGO"
           test "$CODIGO" = "401"
@@ -289,9 +289,9 @@ jobs:
               -H "x-api-key: $USUARIOS_API_KEY" \
               -H "Content-Type: application/json" \
               -d "$CUERPO" \
-              "$ENDPOINT/api/v1/usuarios")
+              "$ENDPOINT/api/v2/usuarios")
 
-            echo "Intento $intento POST /api/v1/usuarios -> HTTP $CODIGO"
+            echo "Intento $intento POST /api/v2/usuarios -> HTTP $CODIGO"
 
             if [ "$CODIGO" = "201" ]; then
               break
@@ -313,9 +313,9 @@ jobs:
             -H "x-api-key: $USUARIOS_API_KEY" \
             -H "Content-Type: application/json" \
             -d "$LOGIN" \
-            "$ENDPOINT/api/v1/usuarios/login")
+            "$ENDPOINT/api/v2/usuarios/login")
 
-          echo "POST /api/v1/usuarios/login -> HTTP $CODIGO"
+          echo "POST /api/v2/usuarios/login -> HTTP $CODIGO"
           test "$CODIGO" = "200"
 
           TOKEN=$(jq -r '.token' login.json)
@@ -324,9 +324,9 @@ jobs:
           CODIGO=$(curl -s -o /dev/null -w '%{http_code}' \
             -H "x-api-key: $USUARIOS_API_KEY" \
             -H "Authorization: Bearer $TOKEN" \
-            "$ENDPOINT/api/v1/roles")
+            "$ENDPOINT/api/v2/roles")
 
-          echo "GET /api/v1/roles con token -> HTTP $CODIGO"
+          echo "GET /api/v2/roles con token -> HTTP $CODIGO"
           test "$CODIGO" = "200"
 
           {
