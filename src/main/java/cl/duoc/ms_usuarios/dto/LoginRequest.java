@@ -1,4 +1,6 @@
 package cl.duoc.ms_usuarios.dto;
 
-public record LoginRequest(String correo, String contrasena) {
+import jakarta.validation.constraints.NotBlank;
+
+public record LoginRequest(@NotBlank String correo, @NotBlank String contrasena) {
 }

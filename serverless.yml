@@ -1,30 +1,105 @@
-service: ms-usuarios-serverless
+service: ms-usuarios
+
+frameworkVersion: '3'
+
+custom:
+  autorizadorJwt:
+    name: autorizadorJwt
+    type: token
+    identitySource: method.request.header.Authorization
+    resultTtlInSeconds: 300
 
 provider:
   name: aws
   runtime: java21
   region: us-east-1
+  stage: ${opt:stage, 'dev'}
   memorySize: 3008
   timeout: 29
+  logRetentionInDays: 7
   iam:
-    role: arn:aws:iam::767397918658:role/LabRole
-  environment:
-    SPRING_MAIN_LAZY_INITIALIZATION: "true"
-    JAVA_TOOL_OPTIONS: "-XX:+TieredCompilation -XX:TieredStopAtLevel=1 --add-opens=java.base/java.lang=ALL-UNNAMED"
-    SPRING_DATASOURCE_URL: "jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;MODE=MySQL;NON_KEYWORDS=USER"
-    SPRING_DATASOURCE_DRIVER_CLASS_NAME: "org.h2.Driver"
-    SPRING_DATASOURCE_USERNAME: "sa"
-    SPRING_DATASOURCE_PASSWORD: ""
-    SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: "org.hibernate.dialect.H2Dialect"
-    SPRING_JPA_HIBERNATE_DDL_AUTO: "update"
-    LOGGING_FILE_NAME: "/tmp/ms-usuarios.log"
-    JWT_SECRET: "clave-secreta-de-prueba-para-desarrollo-2026"
+    role: arn:aws:iam::${aws:accountId}:role/LabRole
+  tags:
+    Proyecto: SiniestroFacil
+    Microservicio: ms-usuarios
+  apiGateway:
+    apiKeys:
+      - name: siniestrofacil-usuarios-${sls:stage}
+        value: ${env:USUARIOS_API_KEY}
+    usagePlan:
+      quota:
+        limit: 5000
+        period: DAY
+      throttle:
+        burstLimit: 20
+        rateLimit: 10
 
 package:
-  artifact: artifact/ms-usuarios-0.0.1-SNAPSHOT.jar
+  artifact: target/ms-usuarios-lambda.zip
 
 functions:
+  autorizadorJwt:
+    handler: cl.duoc.ms_usuarios.lambda.JwtAuthorizerHandler::handleRequest
+    description: Lambda Authorizer que valida el JWT de SiniestroFacil para todos los API Gateway
+    memorySize: 512
+    timeout: 10
+    environment:
+      JWT_SECRET: ${env:JWT_SECRET}
+
   api:
-    handler: cl.duoc.ms_usuarios.StreamLambdaHandler::handleRequest
+    handler: cl.duoc.ms_usuarios.lambda.StreamLambdaHandler::handleRequest
+    description: ms-usuarios (Spring Boot) expuesto por API Gateway
+    environment:
+      SPRING_PROFILES_ACTIVE: aws
+      SPRING_MAIN_LAZY_INITIALIZATION: "true"
+      JAVA_TOOL_OPTIONS: "-XX:+TieredCompilation -XX:TieredStopAtLevel=1"
+      JWT_SECRET: ${env:JWT_SECRET}
+      DB_URL: ${env:DB_URL, 'jdbc:h2:mem:db_usuarios;MODE=MySQL;DB_CLOSE_DELAY=-1'}
+      DB_DRIVER: ${env:DB_DRIVER, 'org.h2.Driver'}
+      DB_USERNAME: ${env:DB_USERNAME, 'sa'}
+      DB_PASSWORD: ${env:DB_PASSWORD, ''}
     events:
-      - httpApi: '*'
+      - http:
+          path: /api/v1/usuarios/login
+          method: post
+          private: true
+      - http:
+          path: /api/v1/usuarios
+          method: post
+          private: true
+      - http:
+          path: /api/v1/usuarios
+          method: get
+          private: true
+          authorizer: ${self:custom.autorizadorJwt}
+      - http:
+          path: /api/v1/usuarios/{proxy+}
+          method: any
+          private: true
+          authorizer: ${self:custom.autorizadorJwt}
+      - http:
+          path: /api/v1/roles
+          method: any
+          private: true
+          authorizer: ${self:custom.autorizadorJwt}
+      - http:
+          path: /api/v1/roles/{proxy+}
+          method: any
+          private: true
+          authorizer: ${self:custom.autorizadorJwt}
+
+resources:
+  Resources:
+    PermisoAutorizadorParaOtrasApis:
+      Type: AWS::Lambda::Permission
+      Properties:
+        FunctionName:
+          Fn::GetAtt: [ AutorizadorJwtLambdaFunction, Arn ]
+        Action: lambda:InvokeFunction
+        Principal: apigateway.amazonaws.com
+        SourceArn: arn:aws:execute-api:${aws:region}:${aws:accountId}:*/authorizers/*
+  Outputs:
+    AutorizadorJwtArn:
+      Description: ARN del Lambda Authorizer para usar en los serverless.yml de los otros microservicios
+      Value:
+        Fn::GetAtt: [ AutorizadorJwtLambdaFunction, Arn ]
