@@ -16,7 +16,7 @@ import cl.duoc.ms_usuarios.model.Rol;
 import cl.duoc.ms_usuarios.service.RolService;
 
 @RestController
-@RequestMapping("/roles")
+@RequestMapping("/api/v1/roles")
 public class RolController {
 
     private final RolService rolService;
