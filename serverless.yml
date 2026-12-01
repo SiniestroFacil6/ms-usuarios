@@ -60,30 +60,30 @@ functions:
       DB_PASSWORD: ${env:DB_PASSWORD, ''}
     events:
       - http:
-          path: /api/v1/usuarios/login
+          path: /api/v2/usuarios/login
           method: post
           private: true
       - http:
-          path: /api/v1/usuarios
+          path: /api/v2/usuarios
           method: post
           private: true
       - http:
-          path: /api/v1/usuarios
+          path: /api/v2/usuarios
           method: get
           private: true
           authorizer: ${self:custom.autorizadorJwt}
       - http:
-          path: /api/v1/usuarios/{proxy+}
+          path: /api/v2/usuarios/{proxy+}
           method: any
           private: true
           authorizer: ${self:custom.autorizadorJwt}
       - http:
-          path: /api/v1/roles
+          path: /api/v2/roles
           method: any
           private: true
           authorizer: ${self:custom.autorizadorJwt}
       - http:
-          path: /api/v1/roles/{proxy+}
+          path: /api/v2/roles/{proxy+}
           method: any
           private: true
           authorizer: ${self:custom.autorizadorJwt}

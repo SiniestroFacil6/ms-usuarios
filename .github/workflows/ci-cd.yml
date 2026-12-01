@@ -1,3 +1,4 @@
+
 name: Pipeline CI/CD - ms-usuarios (Java 21)
 
 on:
@@ -227,7 +228,12 @@ jobs:
     steps:
       - name: API Gateway rechaza peticiones sin API key (403)
         run: |
-          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' "$ENDPOINT/api/v1/usuarios")
+          # Ruta sin Lambda Authorizer: solo se comprueba la API Key.
+          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H "Content-Type: application/json" \
+            -d '{}' \
+            "$ENDPOINT/api/v1/usuarios/login")
+
           echo "Sin x-api-key -> HTTP $CODIGO"
           test "$CODIGO" = "403"
 
