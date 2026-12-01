@@ -1,5 +1,6 @@
-package cl.duoc.ms_usuarios;
+package cl.duoc.ms_usuarios.lambda;
 
+import cl.duoc.ms_usuarios.MsUsuariosApplication;
 import com.amazonaws.serverless.exceptions.ContainerInitializationException;
 import com.amazonaws.serverless.proxy.model.AwsProxyRequest;
 import com.amazonaws.serverless.proxy.model.AwsProxyResponse;
@@ -13,24 +14,18 @@ import java.io.OutputStream;
 
 public class StreamLambdaHandler implements RequestStreamHandler {
 
-    private static SpringBootLambdaContainerHandler<AwsProxyRequest, AwsProxyResponse> handler;
+    private static final SpringBootLambdaContainerHandler<AwsProxyRequest, AwsProxyResponse> handler;
 
     static {
         try {
-            handler = SpringBootLambdaContainerHandler.getAwsProxyHandler(
-                MsUsuariosApplication.class
-            );
+            handler = SpringBootLambdaContainerHandler.getAwsProxyHandler(MsUsuariosApplication.class);
         } catch (ContainerInitializationException e) {
-            throw new RuntimeException("Error al inicializar Spring Boot", e);
+            throw new RuntimeException("No se pudo inicializar ms-usuarios en AWS Lambda", e);
         }
     }
 
     @Override
-    public void handleRequest(
-            InputStream input,
-            OutputStream output,
-            Context context
-    ) throws IOException {
+    public void handleRequest(InputStream input, OutputStream output, Context context) throws IOException {
         handler.proxyStream(input, output, context);
     }
 }

@@ -1,0 +1,233 @@
+name: Pipeline CI/CD - ms-usuarios (Java 21)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+concurrency:
+  group: ms-usuarios-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  STAGE: dev
+  AWS_REGION: us-east-1
+
+jobs:
+  ci-build-and-test:
+    name: 1. Integracion Continua (Test, Build & Docker)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Descargar codigo del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 21 (Amazon Corretto)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'corretto'
+          java-version: '21'
+          cache: 'maven'
+
+      - name: Ejecutar pruebas unitarias (JUnit)
+        run: mvn -B test
+
+      - name: Publicar resumen de pruebas
+        if: always()
+        run: |
+          {
+            echo "### Pruebas JUnit"
+            echo '```'
+            grep -h "Tests run:" target/surefire-reports/*.txt 2>/dev/null || echo "Sin reportes"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Empaquetar aplicacion (.jar y .zip para Lambda)
+        run: mvn -B package -Plambda -DskipTests
+
+      - name: Revisar buenas practicas del Dockerfile (hadolint)
+        run: docker run --rm -i hadolint/hadolint:v2.12.0 hadolint --failure-threshold error - < Dockerfile
+
+      - name: Construir imagen Docker
+        run: |
+          IMAGEN="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGEN=$IMAGEN" >> "$GITHUB_ENV"
+          docker build -t "$IMAGEN:${{ github.sha }}" -t "$IMAGEN:latest" .
+          docker image ls "$IMAGEN"
+
+      - name: Escanear vulnerabilidades de la imagen (Trivy)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image \
+            --severity HIGH,CRITICAL --ignore-unfixed --no-progress --exit-code 0 \
+            "$IMAGEN:${{ github.sha }}" | tee trivy.txt
+          {
+            echo "### Escaneo de vulnerabilidades (Trivy, HIGH/CRITICAL con parche disponible)"
+            echo '```'
+            grep -B2 "^Total:" trivy.txt || echo "Sin hallazgos"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publicar imagen en GitHub Container Registry
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGEN:${{ github.sha }}"
+          docker push "$IMAGEN:latest"
+          echo "### Imagen publicada: \`$IMAGEN:${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Guardar artefactos compilados en GitHub
+        uses: actions/upload-artifact@v4
+        with:
+          name: ms-usuarios-build
+          path: |
+            target/*.jar
+            target/*.zip
+          retention-days: 7
+
+  cd-deploy-aws:
+    name: 2. Despliegue Continuo a AWS (Lambda + Authorizer + API Gateway)
+    needs: ci-build-and-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      endpoint: ${{ steps.endpoint.outputs.endpoint }}
+
+    steps:
+      - name: Descargar codigo del repositorio
+        uses: actions/checkout@v4
+
+      - name: Descargar artefactos generados en la etapa 1
+        uses: actions/download-artifact@v4
+        with:
+          name: ms-usuarios-build
+          path: target/
+
+      - name: Verificar secrets USUARIOS_API_KEY y JWT_SECRET
+        env:
+          USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+        run: |
+          if [ ${#USUARIOS_API_KEY} -lt 20 ]; then
+            echo "::error::Falta el secret USUARIOS_API_KEY o tiene menos de 20 caracteres"
+            exit 1
+          fi
+          if [ ${#JWT_SECRET} -lt 32 ]; then
+            echo "::error::Falta el secret JWT_SECRET o tiene menos de 32 caracteres"
+            exit 1
+          fi
+
+      - name: Configurar Node.js (necesario para Serverless CLI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.x'
+
+      - name: Configurar credenciales temporales de AWS Academy
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Desplegar a AWS Cloud (Serverless Framework)
+        env:
+          USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+        run: npx --yes serverless@3.38.0 deploy --stage "$STAGE" --verbose
+
+      - name: Obtener URL del API Gateway y ARN del Lambda Authorizer
+        id: endpoint
+        run: |
+          ENDPOINT=$(aws cloudformation describe-stacks --stack-name "ms-usuarios-$STAGE" \
+            --query "Stacks[0].Outputs[?OutputKey=='ServiceEndpoint'].OutputValue" --output text)
+          AUTORIZADOR=$(aws cloudformation describe-stacks --stack-name "ms-usuarios-$STAGE" \
+            --query "Stacks[0].Outputs[?OutputKey=='AutorizadorJwtArn'].OutputValue" --output text)
+          echo "endpoint=$ENDPOINT" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ms-usuarios desplegado"
+            echo "- API Gateway: \`$ENDPOINT\`"
+            echo "- Lambda Authorizer: \`$AUTORIZADOR\`"
+            echo "- Login: \`POST $ENDPOINT/api/v1/usuarios/login\` con header \`x-api-key\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  smoke-test:
+    name: 3. Verificacion en la nube (API key + Lambda Authorizer)
+    needs: cd-deploy-aws
+    runs-on: ubuntu-latest
+    env:
+      ENDPOINT: ${{ needs.cd-deploy-aws.outputs.endpoint }}
+      USUARIOS_API_KEY: ${{ secrets.USUARIOS_API_KEY }}
+
+    steps:
+      - name: API Gateway rechaza peticiones sin API key (403)
+        run: |
+          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' "$ENDPOINT/api/v1/usuarios")
+          echo "Sin x-api-key -> HTTP $CODIGO"
+          test "$CODIGO" = "403"
+
+      - name: El Lambda Authorizer rechaza peticiones sin token (401)
+        run: |
+          for intento in 1 2 3 4 5 6; do
+            CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $USUARIOS_API_KEY" "$ENDPOINT/api/v1/usuarios")
+            echo "Intento $intento sin Authorization -> HTTP $CODIGO"
+            if [ "$CODIGO" = "401" ]; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+
+      - name: El Lambda Authorizer rechaza un token falsificado (401)
+        run: |
+          FALSO="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhdGFjYW50ZSIsInJvbGVzIjpbIkFETUlOIl19.firma-invalida"
+          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $USUARIOS_API_KEY" \
+            -H "Authorization: Bearer $FALSO" "$ENDPOINT/api/v1/usuarios")
+          echo "Token falsificado -> HTTP $CODIGO"
+          test "$CODIGO" = "401"
+
+      - name: Registro, login y acceso con token valido (201, 200, 200)
+        run: |
+          SUFIJO=$(date +%s | tail -c 8)
+          CORREO="pipeline${SUFIJO}@siniestrofacil.cl"
+          CUERPO=$(jq -cn --arg rut "1${SUFIJO}-5" --arg correo "$CORREO" '{rutUsuario:$rut, edad:30,
+            nombreUsuario:"Pipeline", apellidoUsuario:"CI", contrasena:"clave-pipeline-2026", correo:$correo,
+            telefono:"912345678", direccion:"Santiago", idRol:1}')
+          for intento in 1 2 3 4 5 6; do
+            CODIGO=$(curl -s -o registro.json -w '%{http_code}' -X POST -H "x-api-key: $USUARIOS_API_KEY" \
+              -H "Content-Type: application/json" -d "$CUERPO" "$ENDPOINT/api/v1/usuarios")
+            echo "Intento $intento POST /api/v1/usuarios -> HTTP $CODIGO"
+            if [ "$CODIGO" = "201" ]; then break; fi
+            sleep 10
+          done
+          cat registro.json; echo
+          test "$CODIGO" = "201"
+
+          LOGIN=$(jq -cn --arg correo "$CORREO" '{correo:$correo, contrasena:"clave-pipeline-2026"}')
+          CODIGO=$(curl -s -o login.json -w '%{http_code}' -X POST -H "x-api-key: $USUARIOS_API_KEY" \
+            -H "Content-Type: application/json" -d "$LOGIN" "$ENDPOINT/api/v1/usuarios/login")
+          echo "POST /api/v1/usuarios/login -> HTTP $CODIGO"
+          test "$CODIGO" = "200"
+          TOKEN=$(jq -r '.token' login.json)
+          echo "::add-mask::$TOKEN"
+
+          CODIGO=$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $USUARIOS_API_KEY" \
+            -H "Authorization: Bearer $TOKEN" "$ENDPOINT/api/v1/roles")
+          echo "GET /api/v1/roles con token -> HTTP $CODIGO"
+          test "$CODIGO" = "200"
+
+          {
+            echo "### Verificacion del Lambda Authorizer"
+            echo "| Caso | Resultado esperado |"
+            echo "|---|---|"
+            echo "| Sin x-api-key | 403 |"
+            echo "| Sin token | 401 |"
+            echo "| Token falsificado | 401 |"
+            echo "| Registro + login + token valido | 201 / 200 / 200 |"
+          } >> "$GITHUB_STEP_SUMMARY"

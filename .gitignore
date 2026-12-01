@@ -31,3 +31,5 @@ build/
 .vscode/
 
 /src/main/java/cl/duoc/ms_usuarios/controller/oracleJdk-27/
+### Serverless ###
+.serverless/

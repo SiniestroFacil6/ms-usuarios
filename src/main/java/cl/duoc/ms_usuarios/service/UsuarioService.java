@@ -3,11 +3,15 @@ package cl.duoc.ms_usuarios.service;
 import java.util.List;
 import java.util.Optional;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
+import cl.duoc.ms_usuarios.dto.UsuarioRequest;
+import cl.duoc.ms_usuarios.model.Rol;
 import cl.duoc.ms_usuarios.model.Usuario;
+import cl.duoc.ms_usuarios.repository.RolRepository;
 import cl.duoc.ms_usuarios.repository.UsuarioRepository;
 
 @Service
@@ -16,11 +20,17 @@ public class UsuarioService {
     private static final String REGEX_RUT = "\\d{7,8}-[0-9Kk]";
     private static final String REGEX_CORREO = "^[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+$";
 
-    @Autowired
-    private UsuarioRepository usuarioRepository;
+    private final UsuarioRepository usuarioRepository;
+    private final RolRepository rolRepository;
+    private final PasswordEncoder passwordEncoder;
 
-    @Autowired
-    private PasswordEncoder passwordEncoder;
+    public UsuarioService(UsuarioRepository usuarioRepository,
+                          RolRepository rolRepository,
+                          PasswordEncoder passwordEncoder) {
+        this.usuarioRepository = usuarioRepository;
+        this.rolRepository = rolRepository;
+        this.passwordEncoder = passwordEncoder;
+    }
 
     public List<Usuario> obtenerUsuarios() {
         return usuarioRepository.findAll();
@@ -38,9 +48,19 @@ public class UsuarioService {
         return usuarioRepository.findByCorreo(correo);
     }
 
-    public Usuario registrarUsuario(Usuario usuario) {
+    public Usuario registrarUsuario(UsuarioRequest request) {
+        Usuario usuario = UsuarioMapper.toEntity(request);
         validarUsuario(usuario);
 
+        if (usuarioRepository.existsByCorreo(usuario.getCorreo())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ya existe un usuario con el correo " + usuario.getCorreo());
+        }
+
+        Rol rol = rolRepository.findById(request.idRol())
+                .orElseThrow(() -> new IllegalArgumentException("El rol indicado no existe"));
+
+        usuario.setRol(rol);
+        usuario.setEstado(true);
         usuario.setContrasena(passwordEncoder.encode(usuario.getContrasena()));
 
         return usuarioRepository.save(usuario);
